@@ -74,9 +74,10 @@ export function initStore() {
     } catch (err) {
         // 首次运行无任务文件
     }
-    // 应用重启后, 运行中的任务无法自动续跑, 标记为失败以便用户手动从断点重试
+    // 应用重启后: 运行中的任务无法自动续跑, 标记失败由用户手动重试;
+    // 排队中的任务(尚未开跑)保持 queued, 由 index.js 重建内存队列后自动继续, 不再丢失队列
     store.jobs.forEach((job) => {
-        if (job.status === 'running' || job.status === 'queued') {
+        if (job.status === 'running') {
             job.status = 'failed';
             job.stopRequested = false;
             job.error = '应用重启导致中断，可点击重试从断点继续';
@@ -130,7 +131,12 @@ export function removeJob(id) {
     return true;
 }
 
-export function createJobRecord({ profileUrl, projectName, batchId }) {
+export function createJobRecord({
+    profileUrl,
+    projectName,
+    batchId,
+    platform = 'xhs',
+}) {
     const now = Date.now();
     const id = `lb_${now}_${Math.random().toString(36).slice(2, 8)}`;
     const jobDir = path.resolve(config.workspaceDir, projectName);
@@ -142,7 +148,11 @@ export function createJobRecord({ profileUrl, projectName, batchId }) {
         id,
         batchId: batchId || id,
         profileUrl,
+        // 历史任务记录无该字段时按小红书处理
+        platform: platform === 'dy' ? 'dy' : 'xhs',
         nickname: '',
+        // 用户自定义模型名, 为空时导出阶段回退到人物昵称/项目名
+        modelName: '',
         userId: '',
         projectName,
         triggerWord: TRIGGER_WORD,
@@ -183,6 +193,33 @@ export function appendLog(job, stage, message) {
     if (job.logs.length > 300) {
         job.logs.splice(0, job.logs.length - 300);
     }
+}
+// 自定义模型名仅拒绝 Windows 文件名字符(含全角形式), 中文/字母/数字/空格等均允许
+const ILLEGAL_MODEL_NAME_CHARS = /[\\/:*?"<>|＼／：＊？＂＜＞｜]/;
+
+// 修改未导出任务的自定义模型名; 留空表示清除覆盖, 导出时回退到人物昵称
+export function updateJobModelName(id, modelName) {
+    const job = store.jobs.find((item) => item.id === id);
+    if (!job) {
+        throw new Error('任务不存在');
+    }
+    const exportState = job.stageStatus && job.stageStatus.export;
+    if (exportState && exportState.status !== 'pending') {
+        throw new Error('模型已导出，无法修改名称，请在模型管理中重命名');
+    }
+    const trimmed = String(modelName || '').trim();
+    if (trimmed && ILLEGAL_MODEL_NAME_CHARS.test(trimmed)) {
+        throw new Error('名称包含非法字符（\\ / : * ? " < > |），请修改后重试');
+    }
+    const previous = job.modelName || '';
+    job.modelName = trimmed;
+    if (trimmed) {
+        appendLog(job, 'export', `模型名称已自定义为：${trimmed}（导出文件 qwen_image21_lora_${trimmed}.safetensors）`);
+    } else if (previous) {
+        appendLog(job, 'export', '已清除自定义模型名称，导出时回退为人物昵称');
+    }
+    upsertJob(job);
+    return job;
 }
 
 export const projectNameExists = (projectName) => store.jobs
@@ -226,3 +263,20 @@ export function extractProfileUrl(text) {
     if (!match) return '';
     return match[1].replace(/[),，。；;！!？?\]]+$/, '');
 }
+
+// 识别主页链接所属平台，与短视频下载页的判断口径保持一致
+export function detectPlatform(link = '') {
+    const lower = String(link).toLowerCase();
+    if (lower.indexOf('xhslink') !== -1 || lower.indexOf('xiaohongshu.com') !== -1) {
+        return 'xhs';
+    }
+    if (lower.indexOf('douyin') !== -1) {
+        return 'dy';
+    }
+    return '';
+}
+
+export const PLATFORM_LABELS = {
+    xhs: '小红书',
+    dy: '抖音',
+};

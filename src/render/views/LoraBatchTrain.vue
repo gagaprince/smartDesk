@@ -61,7 +61,7 @@
       <template #header>
         <div class="card-header">
           <el-icon><Histogram /></el-icon>
-          <span>新建训练任务（小红书主页 → 无人值守全流程）</span>
+          <span>新建训练任务（小红书 / 抖音主页 → 无人值守全流程）</span>
         </div>
       </template>
       <div class="xhs-login-row">
@@ -95,14 +95,14 @@
           type="info"
           size="small"
         >
-          主页解析需要登录态，与短视频下载页共用
+          小红书主页解析需要登录态，与短视频下载页共用；抖音主页匿名访问，无需登录
         </el-text>
       </div>
       <el-input
         v-model="form.profileUrlText"
         type="textarea"
         :rows="5"
-        placeholder="粘贴小红书主页分享文案或链接，每行一个人物即可批量创建，例如：&#10;https://xhslink.cn/o/xxxx&#10;https://xhslink.cn/o/yyyy"
+        placeholder="粘贴小红书或抖音主页分享文案或链接，每行一个人物即可批量创建，例如：&#10;https://xhslink.cn/o/xxxx&#10;https://v.douyin.com/yyyy/"
       />
       <div class="project-row">
         <span class="login-label">项目名：</span>
@@ -181,6 +181,24 @@
           <span>任务队列（{{ jobs.length }}）</span>
           <el-button
             size="small"
+            type="warning"
+            plain
+            :disabled="!activeJobs.length"
+            @click="pauseAllJobs"
+          >
+            一键暂停（{{ activeJobs.length }}）
+          </el-button>
+          <el-button
+            size="small"
+            type="success"
+            plain
+            :disabled="!stoppedJobs.length"
+            @click="resumeAllJobs"
+          >
+            一键恢复（{{ stoppedJobs.length }}）
+          </el-button>
+          <el-button
+            size="small"
             @click="loadJobs"
           >
             刷新
@@ -203,10 +221,25 @@
         >
           <template #default="scope">
             <div class="job-name">
-              {{ scope.row.projectName }}
+              <el-tag
+                size="small"
+                :type="scope.row.platform === 'dy' ? 'danger' : 'success'"
+                class="platform-tag"
+              >
+                {{ platformLabel(scope.row) }}
+              </el-tag>
+              <span>{{ scope.row.projectName }}</span>
             </div>
             <div class="job-nickname">
               {{ scope.row.nickname || '未解析' }}
+              <el-tag
+                v-if="scope.row.modelName"
+                size="small"
+                type="warning"
+                class="model-name-tag"
+              >
+                模型：{{ scope.row.modelName }}
+              </el-tag>
             </div>
           </template>
         </el-table-column>
@@ -262,6 +295,15 @@
               @click="openDetail(scope.row)"
             >
               详情
+            </el-button>
+            <el-button
+              v-if="canRenameJob(scope.row)"
+              link
+              type="primary"
+              size="small"
+              @click="openRenameDialog(scope.row)"
+            >
+              改名
             </el-button>
             <el-button
               v-if="scope.row.status === 'awaiting_confirm'"
@@ -365,8 +407,35 @@
           <el-descriptions-item label="项目名">
             {{ detailJob.projectName }}
           </el-descriptions-item>
-          <el-descriptions-item label="小红书人物">
+          <el-descriptions-item label="平台">
+            <el-tag
+              size="small"
+              :type="detailJob.platform === 'dy' ? 'danger' : 'success'"
+            >
+              {{ platformLabel(detailJob) }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="人物昵称">
             {{ detailJob.nickname || '未解析' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="模型名称">
+            <span>{{ effectiveModelPart(detailJob) }}</span>
+            <el-button
+              v-if="canRenameJob(detailJob)"
+              link
+              type="primary"
+              size="small"
+              @click="openRenameDialog(detailJob)"
+            >
+              修改
+            </el-button>
+            <el-text
+              v-else
+              type="info"
+              size="small"
+            >
+              已导出，可在模型管理中重命名
+            </el-text>
           </el-descriptions-item>
           <el-descriptions-item label="任务目录">
             <el-button
@@ -428,6 +497,14 @@
           训练素材（{{ datasetImages.length }}）
           <el-button
             link
+            :type="datasetSelectMode ? 'info' : 'primary'"
+            size="small"
+            @click="toggleDatasetSelectMode"
+          >
+            {{ datasetSelectMode ? '退出多选' : '多选删图' }}
+          </el-button>
+          <el-button
+            link
             type="primary"
             size="small"
             :loading="datasetLoading"
@@ -436,18 +513,49 @@
             刷新
           </el-button>
         </h4>
+        <div
+          v-if="datasetSelectMode"
+          class="select-toolbar"
+        >
+          <el-checkbox
+            :model-value="isAllDatasetSelected"
+            @change="toggleSelectAllDataset"
+          >
+            全选
+          </el-checkbox>
+          <span class="select-count">已选 {{ datasetSelection.length }} 张</span>
+          <el-button
+            type="danger"
+            size="small"
+            :disabled="!datasetSelection.length"
+            :loading="datasetDeleting"
+            @click="deleteSelectedDatasetImages"
+          >
+            删除选中
+          </el-button>
+        </div>
         <div class="dataset-grid">
           <div
             v-for="img in datasetImages"
             :key="img.path"
             class="dataset-cell"
+            :class="{ 'is-selected': datasetSelectMode && datasetSelection.includes(img.path) }"
+            @click="datasetSelectMode && toggleDatasetImage(img)"
           >
             <el-image
               :src="img.thumb"
               fit="cover"
               class="dataset-thumb"
             />
+            <el-checkbox
+              v-if="datasetSelectMode"
+              :model-value="datasetSelection.includes(img.path)"
+              class="dataset-check"
+              @click.stop
+              @change="toggleDatasetImage(img)"
+            />
             <el-button
+              v-if="!datasetSelectMode"
               class="dataset-delete"
               type="danger"
               size="small"
@@ -529,6 +637,14 @@
                 </el-button>
                 <el-button
                   link
+                  :type="reviewSelectMode[job.id] ? 'info' : 'primary'"
+                  size="small"
+                  @click="toggleReviewSelectMode(job)"
+                >
+                  {{ reviewSelectMode[job.id] ? '退出多选' : '多选删图' }}
+                </el-button>
+                <el-button
+                  link
                   type="warning"
                   size="small"
                   @click="recropJob(job)"
@@ -536,6 +652,27 @@
                   重新裁切
                 </el-button>
               </div>
+            </div>
+            <div
+              v-if="reviewSelectMode[job.id]"
+              class="select-toolbar"
+            >
+              <el-checkbox
+                :model-value="isAllReviewSelected(job)"
+                @change="toggleSelectAllReview(job)"
+              >
+                全选
+              </el-checkbox>
+              <span class="select-count">已选 {{ reviewSelectedCount(job) }} 张</span>
+              <el-button
+                type="danger"
+                size="small"
+                :disabled="!reviewSelectedCount(job)"
+                :loading="reviewDeleting[job.id]"
+                @click="deleteSelectedReviewImages(job)"
+              >
+                删除选中
+              </el-button>
             </div>
             <div
               v-if="reviewLoading[job.id]"
@@ -554,13 +691,23 @@
                 v-for="img in reviewImages[job.id] || []"
                 :key="img.path"
                 class="dataset-cell"
+                :class="{ 'is-selected': reviewSelectMode[job.id] && (reviewSelection[job.id] || []).includes(img.path) }"
+                @click="reviewSelectMode[job.id] && toggleReviewImage(job, img)"
               >
                 <el-image
                   :src="img.thumb"
                   fit="cover"
                   class="dataset-thumb"
                 />
+                <el-checkbox
+                  v-if="reviewSelectMode[job.id]"
+                  :model-value="(reviewSelection[job.id] || []).includes(img.path)"
+                  class="dataset-check"
+                  @click.stop
+                  @change="toggleReviewImage(job, img)"
+                />
                 <el-button
+                  v-if="!reviewSelectMode[job.id]"
                   class="dataset-delete"
                   type="danger"
                   size="small"
@@ -605,6 +752,40 @@
         </div>
       </template>
     </el-drawer>
+
+    <el-dialog
+      v-model="renameDialogVisible"
+      title="自定义模型名称"
+      width="460px"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="导出文件名为 qwen_image21_lora_&lt;名称&gt;.safetensors；留空保存则使用抓取到的人物昵称"
+      />
+      <el-input
+        v-model="renameValue"
+        class="rename-input"
+        placeholder="输入自定义模型名称（无需前后缀和 .safetensors）"
+        @keyup.enter="confirmRename"
+      />
+      <div class="rename-preview">
+        预览：qwen_image21_lora_{{ renameValue.trim() || '（人物昵称）' }}.safetensors
+      </div>
+      <template #footer>
+        <el-button @click="renameDialogVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="renaming"
+          @click="confirmRename"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -624,9 +805,13 @@ import {
     removeLoraBatchJob,
     confirmLoraBatchJob,
     recropLoraBatchJob,
+    renameLoraBatchJob,
     openLoraBatchDir,
     listSmartCutImages,
     deleteSmartCutFile,
+    deleteSmartCutFiles,
+    pauseAllLoraBatchJobs,
+    resumeAllLoraBatchJobs,
 } from '@/render/common/ipcUtil';
 import { RenderReceiveEvents } from '@/common/eventConst';
 
@@ -659,7 +844,17 @@ export default {
             reviewVisible: false,
             reviewImages: {},
             reviewLoading: {},
+            reviewSelectMode: {},
+            reviewSelection: {},
+            reviewDeleting: {},
             confirming: false,
+            datasetSelectMode: false,
+            datasetSelection: [],
+            datasetDeleting: false,
+            renameDialogVisible: false,
+            renameTargetId: '',
+            renameValue: '',
+            renaming: false,
             paramTags: [
                 '下载作品 15 个',
                 '视频抽帧 3 张',
@@ -690,6 +885,16 @@ export default {
         hasReviewUnderLimit() {
             return this.awaitingJobs
                 .some((job) => this.reviewCount(job) < job.params.minImages);
+        },
+        activeJobs() {
+            return this.jobs.filter((job) => job.status === 'running' || job.status === 'queued');
+        },
+        stoppedJobs() {
+            return this.jobs.filter((job) => job.status === 'stopped');
+        },
+        isAllDatasetSelected() {
+            return !!this.datasetImages.length
+                && this.datasetSelection.length === this.datasetImages.length;
         },
     },
     watch: {
@@ -780,9 +985,45 @@ export default {
             const pad = (n) => String(n).padStart(2, '0');
             this.form.projectName = `face_${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
         },
+        platformLabel(job) {
+            return job.platform === 'dy' ? '抖音' : '小红书';
+        },
+        // 导出阶段未开始才允许改名, 导出后改名请走模型管理的重命名功能
+        canRenameJob(job) {
+            const exportState = job && job.stageStatus && job.stageStatus.export;
+            return !!exportState && exportState.status === 'pending';
+        },
+        effectiveModelPart(job) {
+            return (job.modelName || '').trim() || job.nickname || job.projectName;
+        },
+        openRenameDialog(job) {
+            if (!this.canRenameJob(job)) return;
+            this.renameTargetId = job.id;
+            this.renameValue = job.modelName || '';
+            this.renameDialogVisible = true;
+        },
+        async confirmRename() {
+            const value = this.renameValue.trim();
+            const illegal = /[\\/:*?"<>|＼／：＊？＂＜＞｜]/;
+            if (value && illegal.test(value)) {
+                this.$message.warning('名称包含非法字符（\\ / : * ? " < > |），请修改后重试');
+                return;
+            }
+            this.renaming = true;
+            try {
+                await renameLoraBatchJob(this.renameTargetId, value);
+                this.$message.success('模型名称已更新');
+                this.renameDialogVisible = false;
+                await this.loadJobs();
+            } catch (err) {
+                this.$message.error(`修改失败：${err.message || err}`);
+            } finally {
+                this.renaming = false;
+            }
+        },
         async createJob() {
             if (!this.form.profileUrlText.trim()) {
-                this.$message.warning('请先粘贴小红书主页链接');
+                this.$message.warning('请先粘贴小红书或抖音主页链接');
                 return;
             }
             this.creating = true;
@@ -827,6 +1068,48 @@ export default {
             if (this.pollTimer) {
                 clearInterval(this.pollTimer);
                 this.pollTimer = null;
+            }
+        },
+        async pauseAllJobs() {
+            const count = this.activeJobs.length;
+            if (!count) return;
+            try {
+                await this.$confirm(
+                    `确认一键暂停 ${count} 个任务？运行中的任务会在当前步骤安全退出，排队中的任务直接挂起，之后可一键恢复。`,
+                    '一键暂停',
+                    { type: 'warning', confirmButtonText: '暂停全部' },
+                );
+            } catch (err) {
+                if (err === 'cancel') return;
+                throw err;
+            }
+            try {
+                const ret = await pauseAllLoraBatchJobs();
+                this.$message.success(`已暂停/请求停止 ${ret.count} 个任务`);
+                await this.loadJobs();
+            } catch (err) {
+                this.$message.error(err.message || err);
+            }
+        },
+        async resumeAllJobs() {
+            const count = this.stoppedJobs.length;
+            if (!count) return;
+            try {
+                await this.$confirm(
+                    `确认一键恢复 ${count} 个已暂停的任务？已完成的阶段不会重跑，任务从断点阶段继续。`,
+                    '一键恢复',
+                    { type: 'warning', confirmButtonText: '恢复全部' },
+                );
+            } catch (err) {
+                if (err === 'cancel') return;
+                throw err;
+            }
+            try {
+                const ret = await resumeAllLoraBatchJobs();
+                this.$message.success(`已恢复 ${ret.count} 个任务，重新排队执行`);
+                await this.loadJobs();
+            } catch (err) {
+                this.$message.error(err.message || err);
             }
         },
         onProgress(payload) {
@@ -913,6 +1196,9 @@ export default {
             this.reviewVisible = true;
             this.reviewImages = {};
             this.reviewLoading = {};
+            this.reviewSelectMode = {};
+            this.reviewSelection = {};
+            this.reviewDeleting = {};
             await Promise.all(this.awaitingJobs.map((job) => this.loadReviewImages(job)));
         },
         async loadReviewImages(job) {
@@ -923,10 +1209,66 @@ export default {
                     ...this.reviewImages,
                     [job.id]: (ret && ret.images) || [],
                 };
+                if (!this.reviewSelection[job.id]) {
+                    this.reviewSelection = { ...this.reviewSelection, [job.id]: [] };
+                }
             } catch (err) {
                 this.$message.error(`素材读取失败：${err.message || err}`);
             } finally {
                 this.reviewLoading = { ...this.reviewLoading, [job.id]: false };
+            }
+        },
+        toggleReviewSelectMode(job) {
+            const enabled = !this.reviewSelectMode[job.id];
+            this.reviewSelectMode = { ...this.reviewSelectMode, [job.id]: enabled };
+            this.reviewSelection = { ...this.reviewSelection, [job.id]: [] };
+        },
+        reviewSelectedCount(job) {
+            return (this.reviewSelection[job.id] || []).length;
+        },
+        isAllReviewSelected(job) {
+            const images = this.reviewImages[job.id] || [];
+            return !!images.length && this.reviewSelectedCount(job) === images.length;
+        },
+        toggleReviewImage(job, img) {
+            const current = this.reviewSelection[job.id] || [];
+            const next = current.includes(img.path)
+                ? current.filter((filePath) => filePath !== img.path)
+                : [...current, img.path];
+            this.reviewSelection = { ...this.reviewSelection, [job.id]: next };
+        },
+        toggleSelectAllReview(job) {
+            const images = this.reviewImages[job.id] || [];
+            const next = this.isAllReviewSelected(job) ? [] : images.map((img) => img.path);
+            this.reviewSelection = { ...this.reviewSelection, [job.id]: next };
+        },
+        async deleteSelectedReviewImages(job) {
+            const paths = this.reviewSelection[job.id] || [];
+            if (!paths.length) return;
+            try {
+                await this.$confirm(`确认删除选中的 ${paths.length} 张素材？`, '批量删除', {
+                    type: 'warning',
+                    confirmButtonText: '删除',
+                });
+            } catch (err) {
+                if (err === 'cancel') return;
+                throw err;
+            }
+            this.reviewDeleting = { ...this.reviewDeleting, [job.id]: true };
+            try {
+                const ret = await deleteSmartCutFiles(paths, job.paths.datasetDir);
+                if (ret.failed && ret.failed.length) {
+                    this.$message.warning(`部分素材删除失败：${ret.failed.length} 张`);
+                } else {
+                    this.$message.success(`已删除 ${(ret.deleted || []).length} 张素材`);
+                }
+                this.reviewSelection = { ...this.reviewSelection, [job.id]: [] };
+                await this.loadReviewImages(job);
+                await this.loadJobs();
+            } catch (err) {
+                this.$message.error(err.message || err);
+            } finally {
+                this.reviewDeleting = { ...this.reviewDeleting, [job.id]: false };
             }
         },
         async deleteReviewImage(job, img) {
@@ -972,6 +1314,8 @@ export default {
             this.detailJobId = job.id;
             this.detailVisible = true;
             this.datasetImages = [];
+            this.datasetSelectMode = false;
+            this.datasetSelection = [];
             await this.loadDataset();
         },
         async loadDataset() {
@@ -998,6 +1342,54 @@ export default {
                 }
             } catch (err) {
                 if (err !== 'cancel') this.$message.error(err.message || err);
+            }
+        },
+        toggleDatasetSelectMode() {
+            this.datasetSelectMode = !this.datasetSelectMode;
+            this.datasetSelection = [];
+        },
+        toggleDatasetImage(img) {
+            if (this.datasetSelection.includes(img.path)) {
+                this.datasetSelection = this.datasetSelection.filter((filePath) => filePath !== img.path);
+            } else {
+                this.datasetSelection = [...this.datasetSelection, img.path];
+            }
+        },
+        toggleSelectAllDataset() {
+            this.datasetSelection = this.isAllDatasetSelected
+                ? []
+                : this.datasetImages.map((img) => img.path);
+        },
+        async deleteSelectedDatasetImages() {
+            const paths = [...this.datasetSelection];
+            if (!paths.length) return;
+            try {
+                await this.$confirm(`确认删除选中的 ${paths.length} 张素材？`, '批量删除', {
+                    type: 'warning',
+                    confirmButtonText: '删除',
+                });
+            } catch (err) {
+                if (err === 'cancel') return;
+                throw err;
+            }
+            this.datasetDeleting = true;
+            try {
+                const ret = await deleteSmartCutFiles(paths, this.detailJob.paths.datasetDir);
+                if (ret.failed && ret.failed.length) {
+                    this.$message.warning(`部分素材删除失败：${ret.failed.length} 张`);
+                } else {
+                    this.$message.success(`已删除 ${(ret.deleted || []).length} 张素材`);
+                }
+                this.datasetSelection = [];
+                await this.loadDataset();
+                await this.loadJobs();
+                if (this.detailJob) {
+                    this.detailJob.stats.datasetCount = this.datasetImages.length;
+                }
+            } catch (err) {
+                this.$message.error(err.message || err);
+            } finally {
+                this.datasetDeleting = false;
             }
         },
         async openDir(dir) {
@@ -1131,11 +1523,29 @@ export default {
   margin-top: 8px;
 }
 .job-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 600;
+}
+.platform-tag {
+  flex: none;
 }
 .job-nickname {
   color: #909399;
   font-size: 12px;
+}
+.model-name-tag {
+  margin-left: 6px;
+}
+.rename-input {
+  margin-top: 12px;
+}
+.rename-preview {
+  margin-top: 8px;
+  color: #606266;
+  font-size: 12px;
+  word-break: break-all;
 }
 .stage-message {
   color: #909399;
@@ -1214,11 +1624,38 @@ export default {
   width: 96px;
   height: 96px;
 }
+.dataset-cell.is-selected {
+  cursor: pointer;
+}
 .dataset-thumb {
   width: 96px;
   height: 96px;
   border-radius: 6px;
   border: 1px solid #ebeef5;
+}
+.dataset-cell.is-selected .dataset-thumb {
+  border: 2px solid #409eff;
+  box-shadow: 0 0 6px rgba(64, 158, 255, 0.45);
+}
+.dataset-check {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 1;
+  height: 20px;
+}
+.select-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 10px;
+  padding: 8px 12px;
+  background: #f4f6fa;
+  border-radius: 6px;
+}
+.select-count {
+  color: #606266;
+  font-size: 13px;
 }
 .dataset-delete {
   position: absolute;

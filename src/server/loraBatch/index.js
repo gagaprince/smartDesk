@@ -22,13 +22,15 @@ import {
     listJobsByBatch,
     batchHasAwaiting,
     extractProfileUrl,
+    detectPlatform,
+    updateJobModelName,
     STAGE_KEYS,
 } from './jobStore';
 import { runJobPipeline } from './pipeline';
 
 const fs = require('fs');
 const path = require('path');
-const { shell } = require('electron');
+const { app, shell } = require('electron');
 
 const DATASET_IMAGE_SUFFIXES = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
 
@@ -102,6 +104,13 @@ async function pump() {
             const job = getJob(jobId);
             if (!job || job.stopRequested || job.status === 'stopped') {
                 queue.shift();
+                // 排队中的任务被停止(含一键暂停)时, 同步落盘为已停止, 避免界面一直显示排队中
+                if (job && job.stopRequested && job.status === 'queued') {
+                    job.status = 'stopped';
+                    appendLog(job, job.stage || 'pipeline', '任务已停止，可点击重试或一键恢复继续');
+                    upsertJob(job);
+                    emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+                }
             } else if (!isBatchReady(job)) {
                 // 队头在等同批次人工确认, 让出泵; 批量确认后 enqueue 会再次触发
                 break;
@@ -122,6 +131,15 @@ const enqueue = (jobId) => {
     pump();
 };
 
+// 应用重启后从持久化的 jobs.json 重建内存队列:
+// queued 任务还没真正开跑, 按创建顺序恢复排队, app ready 后由泵自动继续
+const restoreQueue = () => {
+    queue = listJobs()
+        .filter((job) => job.status === 'queued')
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((job) => job.id);
+};
+
 // ---------------- IPC handlers ----------------
 
 const handleGetConfig = () => getConfig();
@@ -132,8 +150,9 @@ const handleListJobs = () => listJobs();
 
 const handleCreateJob = (payload = {}) => {
     const profileUrl = extractProfileUrl(payload.profileUrlText || payload.profileUrl || '');
-    if (!profileUrl) {
-        throw new Error('无法从输入中识别小红书链接');
+    const platform = detectPlatform(profileUrl);
+    if (!profileUrl || !platform) {
+        throw new Error('无法从输入中识别小红书或抖音主页链接');
     }
     const projectName = sanitizeProjectName(payload.projectName || suggestProjectName());
     if (!projectName) {
@@ -142,7 +161,7 @@ const handleCreateJob = (payload = {}) => {
     if (projectNameExists(projectName)) {
         throw new Error(`项目名 ${projectName} 已存在，请换一个`);
     }
-    const job = createJobRecord({ profileUrl, projectName });
+    const job = createJobRecord({ profileUrl, projectName, platform });
     // 同名任务记录已删除但磁盘残留仍可能存在(raw/dataset), 新任务开始前整体清空, 避免旧素材混入
     if (fs.existsSync(job.paths.jobDir)) {
         fs.rmSync(job.paths.jobDir, { recursive: true, force: true });
@@ -165,15 +184,16 @@ const handleCreateBatchJobs = (payload = {}) => {
     const errors = [];
     lines.forEach((line, idx) => {
         const profileUrl = extractProfileUrl(line);
-        if (!profileUrl) {
-            errors.push(`第 ${idx + 1} 行无法识别小红书链接`);
+        const platform = detectPlatform(profileUrl);
+        if (!profileUrl || !platform) {
+            errors.push(`第 ${idx + 1} 行无法识别小红书或抖音链接`);
             return;
         }
         if (entries.some((entry) => entry.profileUrl === profileUrl)) {
             errors.push(`第 ${idx + 1} 行链接重复，已跳过`);
             return;
         }
-        entries.push({ profileUrl });
+        entries.push({ profileUrl, platform });
     });
     if (!entries.length) {
         throw new Error(errors[0] || '没有可创建的有效链接');
@@ -189,7 +209,12 @@ const handleCreateBatchJobs = (payload = {}) => {
         if (entries.length === 1 && projectNameExists(projectName)) {
             throw new Error(`项目名 ${projectName} 已存在，请换一个`);
         }
-        const job = createJobRecord({ profileUrl: entry.profileUrl, projectName, batchId });
+        const job = createJobRecord({
+            profileUrl: entry.profileUrl,
+            projectName,
+            batchId,
+            platform: entry.platform,
+        });
         // 同名任务记录已删除但磁盘残留仍可能存在(raw/dataset), 新任务开始前整体清空
         if (fs.existsSync(job.paths.jobDir)) {
             fs.rmSync(job.paths.jobDir, { recursive: true, force: true });
@@ -221,12 +246,8 @@ const handleStopJob = (jobId) => {
     return { success: true };
 };
 
-const handleRetryJob = (jobId) => {
-    const job = getJob(jobId);
-    if (!job) throw new Error('任务不存在');
-    if (job.status !== 'failed' && job.status !== 'stopped') {
-        throw new Error('仅失败或已停止的任务可以重试');
-    }
+// 失败/停止任务重新排队: 已完成阶段保留, 其余阶段回到待执行, 从断点继续
+const resetJobForRetry = (job) => {
     job.stopRequested = false;
     job.error = '';
     job.status = 'queued';
@@ -238,9 +259,51 @@ const handleRetryJob = (jobId) => {
             stageState.message = '';
         }
     });
+};
+
+const handleRetryJob = (jobId) => {
+    const job = getJob(jobId);
+    if (!job) throw new Error('任务不存在');
+    if (job.status !== 'failed' && job.status !== 'stopped') {
+        throw new Error('仅失败或已停止的任务可以重试');
+    }
+    resetJobForRetry(job);
     upsertJob(job);
     enqueue(job.id);
     return job;
+};
+
+// 一键暂停: 运行中的任务请求安全退出, 排队中的任务直接挂起
+const handlePauseAll = () => {
+    const targets = listJobs()
+        .filter((job) => job.status === 'running' || job.status === 'queued');
+    targets.forEach((job) => {
+        job.stopRequested = true;
+        if (job.status === 'queued') {
+            job.status = 'stopped';
+            appendLog(job, job.stage || 'pipeline', '一键暂停：排队任务已挂起，可一键恢复');
+        } else {
+            appendLog(job, job.stage || 'pipeline', '一键暂停：请求停止当前任务，将在当前步骤安全退出');
+        }
+        upsertJob(job);
+        emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    });
+    const pauseIds = new Set(targets.map((job) => job.id));
+    queue = queue.filter((id) => !pauseIds.has(id));
+    return { count: targets.length };
+};
+
+// 一键恢复: 全部已停止任务重新排队, 已完成的阶段不会重跑
+const handleResumeAll = () => {
+    const targets = listJobs().filter((job) => job.status === 'stopped');
+    if (!targets.length) throw new Error('没有已暂停的任务可以恢复');
+    targets.forEach((job) => {
+        resetJobForRetry(job);
+        appendLog(job, job.stage || 'pipeline', '一键恢复：任务重新排队，从断点阶段继续');
+        upsertJob(job);
+    });
+    targets.forEach((job) => enqueue(job.id));
+    return { count: targets.length };
 };
 
 const handleRemoveJob = (jobId) => {
@@ -325,6 +388,12 @@ const handleConfirmBatch = (batchId) => {
     return { batchId, count: jobs.length };
 };
 
+const handleRenameJob = (payload = {}) => {
+    const job = updateJobModelName(payload.jobId, payload.modelName || '');
+    emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    return job;
+};
+
 const handleOpenDir = (dir) => {
     if (!dir) return { success: false, error: '目录为空' };
     try {
@@ -336,6 +405,10 @@ const handleOpenDir = (dir) => {
 };
 
 initStore();
+restoreQueue();
+app.whenReady().then(() => {
+    if (queue.length) pump();
+});
 
 registHandle(HandleEvents.LORA_BATCH_GET_CONFIG, handleGetConfig);
 registHandle(HandleEvents.LORA_BATCH_SET_CONFIG, handleSetConfig);
@@ -348,4 +421,7 @@ registHandle(HandleEvents.LORA_BATCH_REMOVE_JOB, handleRemoveJob);
 registHandle(HandleEvents.LORA_BATCH_CONFIRM_JOB, handleConfirmJob);
 registHandle(HandleEvents.LORA_BATCH_CONFIRM_BATCH, handleConfirmBatch);
 registHandle(HandleEvents.LORA_BATCH_RECROP_JOB, handleRecropJob);
+registHandle(HandleEvents.LORA_BATCH_RENAME_JOB, handleRenameJob);
 registHandle(HandleEvents.LORA_BATCH_OPEN_DIR, handleOpenDir);
+registHandle(HandleEvents.LORA_BATCH_PAUSE_ALL, handlePauseAll);
+registHandle(HandleEvents.LORA_BATCH_RESUME_ALL, handleResumeAll);

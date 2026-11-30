@@ -9,6 +9,7 @@ import {
     STAGE_KEYS,
     getConfig,
     appendLog,
+    PLATFORM_LABELS,
 } from './jobStore';
 import {
     ensureTrainer,
@@ -18,6 +19,7 @@ import {
     exportLora,
 } from './academiaClient';
 import { parseXhsProfile } from '../lib/xhs/xhsProfileParser';
+import { parseDyProfile } from '../lib/dy/dyProfileParser';
 import { downloadSmallVideoByLink } from '../video/downloadVideo';
 import { runSmartCut, stopSmartCut } from '../smartcut/index';
 import { startComfyuiService, COMFYUI_CTRL_BASE } from '../comfyui/index';
@@ -147,16 +149,25 @@ async function releaseVramForTraining(setStage) {
     }
 }
 
-// ---------------- 阶段 1: 小红书主页素材下载 ----------------
+// ---------------- 阶段 1: 主页素材下载（小红书/抖音） ----------------
 
 async function stageDownload(job, hooks) {
     const { assertRunning, setStage } = hooks;
-    setStage('download', 'running', 2, '解析小红书主页');
+    // 历史任务记录无 platform 字段时按小红书处理
+    const platform = job.platform === 'dy' ? 'dy' : 'xhs';
+    const platformLabel = PLATFORM_LABELS[platform];
+    setStage('download', 'running', 2, `解析${platformLabel}主页`);
     // 重试/重跑时先清空上次的半成品 raw, 下载阶段始终全量重取, 避免重复素材混入
     fs.rmSync(job.paths.rawDir, { recursive: true, force: true });
-    const profile = await parseXhsProfile(job.profileUrl, { limit: job.params.noteLimit });
+    const profile = platform === 'dy'
+        ? await parseDyProfile(job.profileUrl, { limit: job.params.noteLimit })
+        : await parseXhsProfile(job.profileUrl, { limit: job.params.noteLimit });
     if (!profile || !profile.isProfile) {
-        throw new Error((profile && profile.errorMsg) || '小红书主页解析失败');
+        throw new Error((profile && profile.errorMsg) || `${platformLabel}主页解析失败`);
+    }
+    // 抖音匿名访问通常只能拿到首屏作品, 解析器会在 notice 中说明实际数量
+    if (profile.notice) {
+        appendLog(job, 'download', profile.notice);
     }
     job.nickname = (profile.user && profile.user.nickname) || job.nickname;
     job.userId = (profile.user && profile.user.userId) || '';
@@ -179,15 +190,32 @@ async function stageDownload(job, hooks) {
             `下载作品 ${i + 1}/${notes.length}`,
         );
         try {
-            const info = await downloadSmallVideoByLink(note.noteUrl, {
-                link: note.noteUrl,
-                xhsWindowParse: true,
-                noteId: note.noteId,
-                xsecToken: note.xsecToken,
-                profileUrl: profile.profileUrl,
-                noteUrl: note.noteUrl,
-                targetDir: job.paths.rawDir,
-            });
+            // 抖音主页解析已拿到接口直链快照, 通过 dyWindowParse 直接消费, 避免逐条跳详情页
+            const options = platform === 'dy'
+                ? {
+                    link: note.noteUrl,
+                    dyWindowParse: true,
+                    awemeId: note.awemeId,
+                    user: note.nickname || job.nickname || '抖音用户',
+                    desc: note.title,
+                    type: note.type,
+                    cover: note.cover,
+                    videoUrl: note.videoUrl || '',
+                    images: [...(note.images || [])],
+                    imageExts: [...(note.imageExts || [])],
+                    liveVideos: [...(note.liveVideos || [])],
+                    targetDir: job.paths.rawDir,
+                }
+                : {
+                    link: note.noteUrl,
+                    xhsWindowParse: true,
+                    noteId: note.noteId,
+                    xsecToken: note.xsecToken,
+                    profileUrl: profile.profileUrl,
+                    noteUrl: note.noteUrl,
+                    targetDir: job.paths.rawDir,
+                };
+            const info = await downloadSmallVideoByLink(note.noteUrl, options);
             if (info && !info.errorMsg && (info.videoUrl || (info.images && info.images.length))) {
                 ok += 1;
             } else {
@@ -208,7 +236,9 @@ async function stageDownload(job, hooks) {
     job.stats.rawImages = rawFiles
         .filter((file) => IMAGE_SUFFIXES.has(path.extname(file).toLowerCase())).length;
     if (job.stats.rawVideos + job.stats.rawImages === 0) {
-        throw new Error('素材下载全部失败，请检查小红书登录态或网络后重试');
+        throw new Error(platform === 'dy'
+            ? '素材下载全部失败，请检查抖音风控验证或网络后重试'
+            : '素材下载全部失败，请检查小红书登录态或网络后重试');
     }
 }
 
@@ -386,12 +416,14 @@ async function stageTrain(job, hooks) {
 async function stageExport(job) {
     const exportDir = getConfig().loraExportDir;
     fs.mkdirSync(exportDir, { recursive: true });
-    // 优先用抓取到的人物昵称命名, 昵称为空时回退项目名
-    const namePart = sanitizeModelNamePart(job.nickname) || job.projectName;
+    // 命名优先级: 用户自定义模型名 -> 抓取到的人物昵称 -> 项目名
+    const namePart = sanitizeModelNamePart(job.modelName)
+        || sanitizeModelNamePart(job.nickname)
+        || job.projectName;
     const finalName = resolveExportFileName(exportDir, namePart);
     const ret = await exportLora(exportDir, finalName);
     job.paths.exportFile = ret.dest || path.join(exportDir, ret.filename || finalName);
-    appendLog(job, 'export', `模型按人物昵称导出：${finalName}`);
+    appendLog(job, 'export', `模型导出文件名：${finalName}`);
 }
 
 // ---------------- 阶段 7: 自动生图预览 + 缩略图 + 分类打标 ----------------

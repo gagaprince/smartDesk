@@ -260,6 +260,12 @@ const COLLECT_DOM_JS = `(function () {
     }).filter((item) => item.noteId);
 })()`;
 
+// 统计 SSR 首屏渲染出的笔记卡片数；user_posted 接口被风控拦截时这是可靠的兜底数据源
+const countDomCards = async (win) => {
+    const cards = await execJs(win, COLLECT_DOM_JS);
+    return Array.isArray(cards) ? cards.length : 0;
+};
+
 async function waitHealthyFirstPage(win) {
     const isHealthy = () => capture.notes.size > 0 && capture.firstResponseHealthy === true;
     const nudge = () => win.webContents.executeJavaScript(SCROLL_JS).catch(() => {});
@@ -273,20 +279,42 @@ async function waitHealthyFirstPage(win) {
         await sleep(2000);
     }
     logLine(`phase1 end, healthy=${capture.firstResponseHealthy}, notes=${capture.notes.size}`);
+    const pageState = await execJs(win, 'JSON.stringify({ href: location.href, title: document.title })');
+    logLine(`phase1 page state: ${pageState}`);
 
     // 阶段二：完全没抓到接口时，刷新页面让 XHR 在调试器监听下重新发起
     if (capture.firstResponseHealthy === null) {
         resetCapture();
         logLine('no api captured, reloading profile page');
-        await win.webContents.reload().catch((e) => logLine(`reload failed: ${e.message}`));
+        // Electron 13 的 webContents.reload() 返回 void 而非 Promise, 不能链式 .catch,
+        // 否则会抛 "Cannot read property 'catch' of undefined" 直接中断整个解析流程
+        try {
+            win.webContents.reload();
+        } catch (e) {
+            logLine(`reload failed: ${e.message}`);
+        }
         deadline = Date.now() + RELOAD_WAIT_MS;
         while (Date.now() < deadline) {
             if (isHealthy()) return true;
             if (capture.firstResponseHealthy === false) break;
+            // 刷新后接口仍不响应但 SSR 卡片已渲染，直接切 DOM 模式，不必等满 20 秒
+            if (await countDomCards(win) > 0) {
+                logLine('phase2 dom cards present, switch to dom mode');
+                return true;
+            }
             await nudge();
             await sleep(2000);
         }
         logLine(`phase2 end, healthy=${capture.firstResponseHealthy}, notes=${capture.notes.size}`);
+    }
+
+    // 接口彻底不可用（被风控拦截或 XHR 不发起）时，SSR 首屏卡片通常仍正常渲染，
+    // 此时弹窗里并不会出现验证挑战，直接走 DOM 兜底即可，避免弹出无内容的验证窗
+    const domCount = await countDomCards(win);
+    logLine(`dom fallback probe before manual verify: cards=${domCount}`);
+    if (domCount > 0) {
+        logLine('api unavailable but ssr dom cards present, use dom mode');
+        return true;
     }
 
     // 阶段三：确认被风控降级（或刷新后仍无数据），置顶弹窗让用户手动过验证
@@ -299,7 +327,7 @@ async function waitHealthyFirstPage(win) {
     }, 5000);
     const manualDeadline = Date.now() + MANUAL_VERIFY_MS;
     while (Date.now() < manualDeadline) {
-        if (isHealthy()) {
+        if (isHealthy() || await countDomCards(win) > 0) {
             win.hide();
             logLine('manual verification passed');
             return true;
@@ -333,16 +361,22 @@ async function parseProfileInWindow(win, profileUrl, limit) {
     };
     await collectDomCards();
     let idleRounds = 0;
-    const reachLimit = () => limit > 0 && capture.notes.size >= limit;
+    let lastDomCount = domCardMap.size;
+    // DOM 兜底模式下没有 XHR 时间戳, 按"接口活跃或卡片仍在增长"判断是否继续滚动
+    const reachLimit = () => limit > 0 && (capture.notes.size + domCardMap.size) >= limit;
     for (let round = 0; round < MAX_SCROLL_ROUNDS && !capture.gotHasMoreEnd && !reachLimit(); round++) {
         await win.webContents.executeJavaScript(SCROLL_JS).catch(() => {});
         await sleep(2500);
-        if (Date.now() - capture.lastApiAt > SCROLL_IDLE_MS) {
+        await collectDomCards();
+        const apiActive = Date.now() - capture.lastApiAt <= SCROLL_IDLE_MS;
+        const domGrowing = domCardMap.size > lastDomCount;
+        if (apiActive || domGrowing) {
+            idleRounds = 0;
+        } else {
             idleRounds += 1;
             if (idleRounds >= 2) break;
-        } else {
-            idleRounds = 0;
         }
+        lastDomCount = domCardMap.size;
     }
     await collectDomCards();
     const pageUser = await win.webContents.executeJavaScript(`(function () {

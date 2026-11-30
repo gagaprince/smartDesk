@@ -33,6 +33,7 @@ export const HandleEvents = {
     SMART_CUT_LIST_FILES: 'smart_cut_list_files',
     SMART_CUT_READ_IMAGE: 'smart_cut_read_image',
     SMART_CUT_DELETE_FILE: 'smart_cut_delete_file',
+    SMART_CUT_DELETE_FILES: 'smart_cut_delete_files',
     // 生产工具: comfyui-ctrl FastAPI 子服务
     GET_COMFYUI_BASE: 'get_comfyui_base',
     GET_COMFYUI_HEALTH: 'get_comfyui_health',
@@ -61,6 +62,9 @@ export const HandleEvents = {
     LORA_BATCH_OPEN_DIR: 'lora_batch_open_dir',
     LORA_BATCH_CONFIRM_JOB: 'lora_batch_confirm_job',
     LORA_BATCH_RECROP_JOB: 'lora_batch_recrop_job',
+    LORA_BATCH_RENAME_JOB: 'lora_batch_rename_job',
+    LORA_BATCH_PAUSE_ALL: 'lora_batch_pause_all',
+    LORA_BATCH_RESUME_ALL: 'lora_batch_resume_all',
 };
 
 export const RenderReceiveEvents = {

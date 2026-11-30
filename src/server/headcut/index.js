@@ -102,6 +102,23 @@ export const deleteOutputFile = async (filePath, dir) => {
     }
 };
 
+// 批量删除输出目录内的图片, 逐张校验路径, 单张失败不影响其余文件
+export const deleteOutputFiles = async (filePaths, dir) => {
+    const list = Array.isArray(filePaths) ? filePaths : [filePaths];
+    const deleted = [];
+    const failed = [];
+    for (const filePath of list) {
+        try {
+            const resolved = ensureInsideOutput(filePath, dir);
+            await fs.promises.unlink(resolved);
+            deleted.push(resolved);
+        } catch (err) {
+            failed.push({ path: filePath, message: err.message });
+        }
+    }
+    return { success: !failed.length, deleted, failed };
+};
+
 const sendProgress = (payload) => {
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {

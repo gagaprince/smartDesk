@@ -123,6 +123,11 @@ export const deleteSmartCutFile = async (filePath, dir) => ipcRenderer.invoke(
     filePath,
     dir,
 );
+export const deleteSmartCutFiles = async (filePaths, dir) => ipcRenderer.invoke(
+    HandleEvents.SMART_CUT_DELETE_FILES,
+    filePaths,
+    dir,
+);
 
 // 工作台: 显卡状态与本地服务启停管理
 export const getDashboardOverview = async () => ipcRenderer.invoke(HandleEvents.GET_DASHBOARD_OVERVIEW);
@@ -155,3 +160,6 @@ export const removeLoraBatchJob = async (jobId) => ipcRenderer.invoke(HandleEven
 export const openLoraBatchDir = async (dir) => ipcRenderer.invoke(HandleEvents.LORA_BATCH_OPEN_DIR, dir);
 export const confirmLoraBatchJob = async (jobId) => ipcRenderer.invoke(HandleEvents.LORA_BATCH_CONFIRM_JOB, jobId);
 export const recropLoraBatchJob = async (jobId) => ipcRenderer.invoke(HandleEvents.LORA_BATCH_RECROP_JOB, jobId);
+export const renameLoraBatchJob = async (jobId, modelName) => ipcRenderer.invoke(HandleEvents.LORA_BATCH_RENAME_JOB, { jobId, modelName });
+export const pauseAllLoraBatchJobs = async () => ipcRenderer.invoke(HandleEvents.LORA_BATCH_PAUSE_ALL);
+export const resumeAllLoraBatchJobs = async () => ipcRenderer.invoke(HandleEvents.LORA_BATCH_RESUME_ALL);

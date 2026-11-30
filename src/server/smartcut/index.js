@@ -11,6 +11,7 @@ import {
     listOutputImages,
     readOutputImage,
     deleteOutputFile,
+    deleteOutputFiles,
 } from '../headcut/index';
 
 const fs = require('fs');
@@ -237,4 +238,8 @@ registHandle(
 registHandle(
     HandleEvents.SMART_CUT_DELETE_FILE,
     (filePath, dir) => deleteOutputFile(filePath, dir),
+);
+registHandle(
+    HandleEvents.SMART_CUT_DELETE_FILES,
+    (filePaths, dir) => deleteOutputFiles(filePaths, dir),
 );
