@@ -1243,7 +1243,9 @@ export default {
             this.reviewSelection = { ...this.reviewSelection, [job.id]: next };
         },
         async deleteSelectedReviewImages(job) {
-            const paths = this.reviewSelection[job.id] || [];
+            // 展开为纯数组: Vue 响应式数组是 Proxy, 直接走 IPC 结构化克隆会抛
+            // "An object could not be cloned"
+            const paths = [...(this.reviewSelection[job.id] || [])];
             if (!paths.length) return;
             try {
                 await this.$confirm(`确认删除选中的 ${paths.length} 张素材？`, '批量删除', {

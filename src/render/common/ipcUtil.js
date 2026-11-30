@@ -125,7 +125,8 @@ export const deleteSmartCutFile = async (filePath, dir) => ipcRenderer.invoke(
 );
 export const deleteSmartCutFiles = async (filePaths, dir) => ipcRenderer.invoke(
     HandleEvents.SMART_CUT_DELETE_FILES,
-    filePaths,
+    // 拍掉 Vue 响应式 Proxy, IPC 结构化克隆只能传普通数组
+    (Array.isArray(filePaths) ? filePaths : [filePaths]).map((filePath) => String(filePath)),
     dir,
 );
 
