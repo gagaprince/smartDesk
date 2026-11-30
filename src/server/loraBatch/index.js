@@ -1,6 +1,9 @@
 /**
- * LoRA 批量训练: IPC 入口与串行任务队列
- * 单 GPU + smartcut 单任务锁决定了同一时刻只能跑一个任务, 其余排队
+ * LoRA 批量训练: IPC 入口与双段位调度
+ * 预处理段(download/crop)与训练段(caption 起)拆成两条独立队列:
+ *   - 预处理内部串行(smartcut 单任务锁 + 下载窗口单例), 但可与训练段并行,
+ *     训练进行时新建任务仍能立刻下载裁切, 到人工卡口停下而不打扰训练
+ *   - 训练段全局单飞(单 GPU + 同一个 AcademiaSD 训练器), 其余训练任务排队
  */
 import { registHandle, getMainWindow } from '../ipc';
 import { HandleEvents, RenderReceiveEvents } from '@/common/eventConst';
@@ -51,8 +54,10 @@ const countDatasetImages = (dir) => {
     return count;
 };
 
-let queue = [];
-let pumping = false;
+let preprocessQueue = [];
+let trainQueue = [];
+let preprocessPumping = false;
+let trainBusy = false;
 
 const emit = (payload) => {
     const win = getMainWindow();
@@ -95,49 +100,106 @@ const isBatchReady = (job) => {
     return true;
 };
 
-async function pump() {
-    if (pumping) return;
-    pumping = true;
+// 排队中的任务被停止(含一键暂停)时, 同步落盘为已停止, 避免界面一直显示排队中
+const settleStoppedQueued = (job) => {
+    if (job && job.stopRequested && job.status === 'queued') {
+        job.status = 'stopped';
+        appendLog(job, job.stage || 'pipeline', '任务已停止，可点击重试或一键恢复继续');
+        upsertJob(job);
+        emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    }
+};
+
+// crop 已完成的 queued 任务走训练段, 其余(新建/重裁/下载裁切失败重试)走预处理段
+const belongsToTrainSegment = (job) => {
+    const cropState = job.stageStatus && job.stageStatus.crop;
+    return !!cropState && cropState.status === 'done';
+};
+
+// 预处理泵: 串行消费下载/裁切任务, 与训练泵互不阻塞
+async function pumpPreprocess() {
+    if (preprocessPumping) return;
+    preprocessPumping = true;
     try {
-        while (queue.length) {
-            const jobId = queue[0];
+        while (preprocessQueue.length) {
+            const jobId = preprocessQueue[0];
             const job = getJob(jobId);
             if (!job || job.stopRequested || job.status === 'stopped') {
-                queue.shift();
-                // 排队中的任务被停止(含一键暂停)时, 同步落盘为已停止, 避免界面一直显示排队中
-                if (job && job.stopRequested && job.status === 'queued') {
-                    job.status = 'stopped';
-                    appendLog(job, job.stage || 'pipeline', '任务已停止，可点击重试或一键恢复继续');
-                    upsertJob(job);
-                    emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
-                }
-            } else if (!isBatchReady(job)) {
-                // 队头在等同批次人工确认, 让出泵; 批量确认后 enqueue 会再次触发
-                break;
+                preprocessQueue.shift();
+                settleStoppedQueued(job);
             } else {
-                queue.shift();
+                preprocessQueue.shift();
                 emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
-                await runJobPipeline(job, makeHooks(job));
+                await runJobPipeline(job, makeHooks(job), 'preprocess');
                 emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
             }
         }
     } finally {
-        pumping = false;
+        preprocessPumping = false;
     }
 }
 
+// 训练泵: 全局单飞, 队头撞批次屏障时让出, 等批量确认后再次触发
+async function pumpTrain() {
+    if (trainBusy) return;
+    const jobId = trainQueue[0];
+    if (!jobId) return;
+    const job = getJob(jobId);
+    if (!job || job.stopRequested || job.status === 'stopped') {
+        trainQueue.shift();
+        settleStoppedQueued(job);
+        pumpTrain();
+        return;
+    }
+    if (!isBatchReady(job)) {
+        // 队头在等同批次人工确认, 让出泵; 批量确认后 enqueue 会再次触发
+        return;
+    }
+    trainQueue.shift();
+    trainBusy = true;
+    try {
+        emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+        await runJobPipeline(job, makeHooks(job), 'train');
+        emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    } finally {
+        trainBusy = false;
+    }
+    if (trainQueue.length) pumpTrain();
+}
+
+// 按任务当前段位自动分流到对应队列并触发对应泵
 const enqueue = (jobId) => {
-    if (!queue.includes(jobId)) queue.push(jobId);
-    pump();
+    const job = getJob(jobId);
+    if (!job) return;
+    if (belongsToTrainSegment(job)) {
+        if (!trainQueue.includes(jobId)) trainQueue.push(jobId);
+        pumpTrain();
+    } else {
+        if (!preprocessQueue.includes(jobId)) preprocessQueue.push(jobId);
+        pumpPreprocess();
+    }
+};
+
+const dropFromQueues = (jobId) => {
+    preprocessQueue = preprocessQueue.filter((id) => id !== jobId);
+    trainQueue = trainQueue.filter((id) => id !== jobId);
 };
 
 // 应用重启后从持久化的 jobs.json 重建内存队列:
 // queued 任务还没真正开跑, 按创建顺序恢复排队, app ready 后由泵自动继续
 const restoreQueue = () => {
-    queue = listJobs()
+    preprocessQueue = [];
+    trainQueue = [];
+    listJobs()
         .filter((job) => job.status === 'queued')
         .sort((a, b) => a.createdAt - b.createdAt)
-        .map((job) => job.id);
+        .forEach((job) => {
+            if (belongsToTrainSegment(job)) {
+                trainQueue.push(job.id);
+            } else {
+                preprocessQueue.push(job.id);
+            }
+        });
 };
 
 // ---------------- IPC handlers ----------------
@@ -240,9 +302,15 @@ const handleStopJob = (jobId) => {
         throw new Error('当前任务状态不支持停止');
     }
     job.stopRequested = true;
-    appendLog(job, job.stage || 'pipeline', '已请求停止，将在当前步骤安全退出');
-    upsertJob(job);
-    emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    if (job.status === 'queued') {
+        // 排队任务(含预处理/训练两条队列)立即挂起, 不必等泵消费到它
+        dropFromQueues(job.id);
+        settleStoppedQueued(job);
+    } else {
+        appendLog(job, job.stage || 'pipeline', '已请求停止，将在当前步骤安全退出');
+        upsertJob(job);
+        emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
+    }
     return { success: true };
 };
 
@@ -289,7 +357,8 @@ const handlePauseAll = () => {
         emit({ type: 'update', jobId: job.id, job: getJob(job.id) });
     });
     const pauseIds = new Set(targets.map((job) => job.id));
-    queue = queue.filter((id) => !pauseIds.has(id));
+    preprocessQueue = preprocessQueue.filter((id) => !pauseIds.has(id));
+    trainQueue = trainQueue.filter((id) => !pauseIds.has(id));
     return { count: targets.length };
 };
 
@@ -308,7 +377,7 @@ const handleResumeAll = () => {
 
 const handleRemoveJob = (jobId) => {
     removeJob(jobId);
-    queue = queue.filter((id) => id !== jobId);
+    dropFromQueues(jobId);
     emit({ type: 'remove', jobId });
     return { success: true };
 };
@@ -407,7 +476,8 @@ const handleOpenDir = (dir) => {
 initStore();
 restoreQueue();
 app.whenReady().then(() => {
-    if (queue.length) pump();
+    if (preprocessQueue.length) pumpPreprocess();
+    if (trainQueue.length) pumpTrain();
 });
 
 registHandle(HandleEvents.LORA_BATCH_GET_CONFIG, handleGetConfig);

@@ -539,8 +539,12 @@ const STAGE_RUNNERS = {
  * 执行任务流水线, hooks 由 index.js 提供:
  *   setStage(stage, status, percent, message) 状态落盘并推送渲染层
  *   save()                                  强制落盘
+ * mode 调度段:
+ *   'preprocess' 只跑 download/crop, 到人工卡口返回
+ *   'train'      从 caption 起跑到完成(crop 已 done 会自动跳过)
+ *   'full'       兼容旧调用, 全流程执行
  */
-export async function runJobPipeline(job, hooks) {
+export async function runJobPipeline(job, hooks, mode = 'full') {
     const { setStage, save } = hooks;
     const assertRunning = () => {
         if (job.stopRequested) throw new JobStoppedError();
@@ -563,7 +567,7 @@ export async function runJobPipeline(job, hooks) {
                 setStage(stage, 'done', 100, '');
                 save();
                 // 人工卡口: 裁切完成后暂停, 等用户确认素材再继续打标与训练
-                if (stage === 'crop') {
+                if (stage === 'crop' && mode !== 'train') {
                     job.status = 'awaiting_confirm';
                     job.stage = '';
                     appendLog(job, 'crop', '裁切完成，等待人工确认素材后继续训练');
