@@ -10,6 +10,7 @@ import {
     getConfig,
     appendLog,
     PLATFORM_LABELS,
+    detectPlatform,
 } from './jobStore';
 import {
     ensureTrainer,
@@ -151,82 +152,48 @@ async function releaseVramForTraining(setStage) {
 
 // ---------------- 阶段 1: 主页素材下载（小红书/抖音） ----------------
 
-async function stageDownload(job, hooks) {
+async function stageNoteLinksDownload(job, hooks) {
     const { assertRunning, setStage } = hooks;
-    // 历史任务记录无 platform 字段时按小红书处理
-    const platform = job.platform === 'dy' ? 'dy' : 'xhs';
-    const platformLabel = PLATFORM_LABELS[platform];
-    setStage('download', 'running', 2, `解析${platformLabel}主页`);
-    // 重试/重跑时先清空上次的半成品 raw, 下载阶段始终全量重取, 避免重复素材混入
+    const noteLinks = [...new Set(job.noteLinks || [])];
+    if (!noteLinks.length) {
+        throw new Error('单任务模式没有可下载的作品链接');
+    }
+    setStage('download', 'running', 2, `解析 ${noteLinks.length} 个作品链接`);
     fs.rmSync(job.paths.rawDir, { recursive: true, force: true });
-    const profile = platform === 'dy'
-        ? await parseDyProfile(job.profileUrl, { limit: job.params.noteLimit })
-        : await parseXhsProfile(job.profileUrl, { limit: job.params.noteLimit });
-    if (!profile || !profile.isProfile) {
-        throw new Error((profile && profile.errorMsg) || `${platformLabel}主页解析失败`);
-    }
-    // 抖音匿名访问通常只能拿到首屏作品, 解析器会在 notice 中说明实际数量
-    if (profile.notice) {
-        appendLog(job, 'download', profile.notice);
-    }
-    job.nickname = (profile.user && profile.user.nickname) || job.nickname;
-    job.userId = (profile.user && profile.user.userId) || '';
-    const notes = profile.notes || [];
-    job.stats.noteCount = notes.length;
-    if (!notes.length) {
-        throw new Error('主页没有可下载的作品');
-    }
     fs.mkdirSync(job.paths.rawDir, { recursive: true });
 
     let ok = 0;
     let failed = 0;
-    for (let i = 0; i < notes.length; i++) {
+    for (let i = 0; i < noteLinks.length; i++) {
         assertRunning();
-        const note = notes[i];
+        const noteUrl = noteLinks[i];
+        const platform = detectPlatform(noteUrl);
+        const platformLabel = PLATFORM_LABELS[platform] || '未知平台';
         setStage(
             'download',
             'running',
-            Math.round(((i + 1) / notes.length) * 100),
-            `下载作品 ${i + 1}/${notes.length}`,
+            Math.round(((i + 1) / noteLinks.length) * 100),
+            `下载${platformLabel}作品 ${i + 1}/${noteLinks.length}`,
         );
         try {
-            // 抖音主页解析已拿到接口直链快照, 通过 dyWindowParse 直接消费, 避免逐条跳详情页
-            const options = platform === 'dy'
-                ? {
-                    link: note.noteUrl,
-                    dyWindowParse: true,
-                    awemeId: note.awemeId,
-                    user: note.nickname || job.nickname || '抖音用户',
-                    desc: note.title,
-                    type: note.type,
-                    cover: note.cover,
-                    videoUrl: note.videoUrl || '',
-                    images: [...(note.images || [])],
-                    imageExts: [...(note.imageExts || [])],
-                    liveVideos: [...(note.liveVideos || [])],
-                    targetDir: job.paths.rawDir,
-                }
-                : {
-                    link: note.noteUrl,
-                    xhsWindowParse: true,
-                    noteId: note.noteId,
-                    xsecToken: note.xsecToken,
-                    profileUrl: profile.profileUrl,
-                    noteUrl: note.noteUrl,
-                    targetDir: job.paths.rawDir,
-                };
-            const info = await downloadSmallVideoByLink(note.noteUrl, options);
+            const info = await downloadSmallVideoByLink(noteUrl, {
+                targetDir: job.paths.rawDir,
+            });
             if (info && !info.errorMsg && (info.videoUrl || (info.images && info.images.length))) {
                 ok += 1;
+                if (info.user) {
+                    job.nickname = job.nickname || String(info.user);
+                }
             } else {
                 failed += 1;
-                appendLog(job, 'download', `作品下载失败: ${note.noteId} ${(info && info.errorMsg) || ''}`);
+                appendLog(job, 'download', `作品下载失败: ${noteUrl} ${(info && info.errorMsg) || ''}`);
             }
         } catch (err) {
             failed += 1;
-            appendLog(job, 'download', `作品下载异常: ${note.noteId} ${err.message}`);
+            appendLog(job, 'download', `作品下载异常: ${noteUrl} ${err.message}`);
         }
     }
+    job.stats.noteCount = noteLinks.length;
     job.stats.downloaded = ok;
     job.stats.failedDownloads = failed;
 
@@ -236,9 +203,102 @@ async function stageDownload(job, hooks) {
     job.stats.rawImages = rawFiles
         .filter((file) => IMAGE_SUFFIXES.has(path.extname(file).toLowerCase())).length;
     if (job.stats.rawVideos + job.stats.rawImages === 0) {
-        throw new Error(platform === 'dy'
-            ? '素材下载全部失败，请检查抖音风控验证或网络后重试'
-            : '素材下载全部失败，请检查小红书登录态或网络后重试');
+        throw new Error('素材下载全部失败，请检查小红书登录态、抖音风控验证或网络后重试');
+    }
+}
+
+async function stageDownload(job, hooks) {
+    if (job.sourceMode === 'noteLinks') {
+        await stageNoteLinksDownload(job, hooks);
+    } else {
+        const { assertRunning, setStage } = hooks;
+        // 历史任务记录无 platform 字段时按小红书处理
+        const platform = job.platform === 'dy' ? 'dy' : 'xhs';
+        const platformLabel = PLATFORM_LABELS[platform];
+        setStage('download', 'running', 2, `解析${platformLabel}主页`);
+        // 重试/重跑时先清空上次的半成品 raw, 下载阶段始终全量重取, 避免重复素材混入
+        fs.rmSync(job.paths.rawDir, { recursive: true, force: true });
+        const profile = platform === 'dy'
+            ? await parseDyProfile(job.profileUrl, { limit: job.params.noteLimit })
+            : await parseXhsProfile(job.profileUrl, { limit: job.params.noteLimit });
+        if (!profile || !profile.isProfile) {
+            throw new Error((profile && profile.errorMsg) || `${platformLabel}主页解析失败`);
+        }
+        // 抖音匿名访问通常只能拿到首屏作品, 解析器会在 notice 中说明实际数量
+        if (profile.notice) {
+            appendLog(job, 'download', profile.notice);
+        }
+        job.nickname = (profile.user && profile.user.nickname) || job.nickname;
+        job.userId = (profile.user && profile.user.userId) || '';
+        const notes = profile.notes || [];
+        job.stats.noteCount = notes.length;
+        if (!notes.length) {
+            throw new Error('主页没有可下载的作品');
+        }
+        fs.mkdirSync(job.paths.rawDir, { recursive: true });
+
+        let ok = 0;
+        let failed = 0;
+        for (let i = 0; i < notes.length; i++) {
+            assertRunning();
+            const note = notes[i];
+            setStage(
+                'download',
+                'running',
+                Math.round(((i + 1) / notes.length) * 100),
+                `下载作品 ${i + 1}/${notes.length}`,
+            );
+            try {
+                // 抖音主页解析已拿到接口直链快照, 通过 dyWindowParse 直接消费, 避免逐条跳详情页
+                const options = platform === 'dy'
+                    ? {
+                        link: note.noteUrl,
+                        dyWindowParse: true,
+                        awemeId: note.awemeId,
+                        user: note.nickname || job.nickname || '抖音用户',
+                        desc: note.title,
+                        type: note.type,
+                        cover: note.cover,
+                        videoUrl: note.videoUrl || '',
+                        images: [...(note.images || [])],
+                        imageExts: [...(note.imageExts || [])],
+                        liveVideos: [...(note.liveVideos || [])],
+                        targetDir: job.paths.rawDir,
+                    }
+                    : {
+                        link: note.noteUrl,
+                        xhsWindowParse: true,
+                        noteId: note.noteId,
+                        xsecToken: note.xsecToken,
+                        profileUrl: profile.profileUrl,
+                        noteUrl: note.noteUrl,
+                        targetDir: job.paths.rawDir,
+                    };
+                const info = await downloadSmallVideoByLink(note.noteUrl, options);
+                if (info && !info.errorMsg && (info.videoUrl || (info.images && info.images.length))) {
+                    ok += 1;
+                } else {
+                    failed += 1;
+                    appendLog(job, 'download', `作品下载失败: ${note.noteId} ${(info && info.errorMsg) || ''}`);
+                }
+            } catch (err) {
+                failed += 1;
+                appendLog(job, 'download', `作品下载异常: ${note.noteId} ${err.message}`);
+            }
+        }
+        job.stats.downloaded = ok;
+        job.stats.failedDownloads = failed;
+
+        const rawFiles = walkFiles(job.paths.rawDir);
+        job.stats.rawVideos = rawFiles
+            .filter((file) => VIDEO_SUFFIXES.has(path.extname(file).toLowerCase())).length;
+        job.stats.rawImages = rawFiles
+            .filter((file) => IMAGE_SUFFIXES.has(path.extname(file).toLowerCase())).length;
+        if (job.stats.rawVideos + job.stats.rawImages === 0) {
+            throw new Error(platform === 'dy'
+                ? '素材下载全部失败，请检查抖音风控验证或网络后重试'
+                : '素材下载全部失败，请检查小红书登录态或网络后重试');
+        }
     }
 }
 

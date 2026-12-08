@@ -243,10 +243,57 @@ const handleCreateJob = (payload = {}) => {
 
 // 批量创建: 每行一个主页链接, 同属一个批次, 项目名自动加序号去重
 const handleCreateBatchJobs = (payload = {}) => {
+    const sourceMode = payload.taskMode === 'single' ? 'noteLinks' : 'profile';
     const lines = String(payload.profileUrlText || '')
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
+    if (sourceMode === 'noteLinks') {
+        const projectName = sanitizeProjectName(payload.projectName || suggestProjectName());
+        if (!projectName) {
+            throw new Error('项目名不合法，仅支持英文、数字、下划线与短横线');
+        }
+        if (projectNameExists(projectName)) {
+            throw new Error(`项目名 ${projectName} 已存在，请换一个`);
+        }
+        const noteLinks = [];
+        const errors = [];
+        lines.forEach((line, idx) => {
+            const noteUrl = extractProfileUrl(line);
+            const platform = detectPlatform(noteUrl);
+            if (!noteUrl || !platform) {
+                errors.push(`第 ${idx + 1} 行无法识别小红书或抖音作品链接`);
+                return;
+            }
+            if (noteLinks.includes(noteUrl)) {
+                errors.push(`第 ${idx + 1} 行链接重复，已跳过`);
+                return;
+            }
+            noteLinks.push(noteUrl);
+        });
+        if (!noteLinks.length) {
+            throw new Error(errors[0] || '没有可创建的有效作品链接');
+        }
+        const platforms = new Set(noteLinks.map((link) => detectPlatform(link)));
+        const platform = platforms.size > 1 ? 'mixed' : [...platforms][0];
+        const job = createJobRecord({
+            profileUrl: noteLinks[0],
+            projectName,
+            platform,
+            totalSteps: payload.totalSteps,
+            sourceMode: 'noteLinks',
+            noteLinks,
+        });
+        if (fs.existsSync(job.paths.jobDir)) {
+            fs.rmSync(job.paths.jobDir, { recursive: true, force: true });
+            appendLog(job, 'download', '检测到同名项目的历史素材目录，已清空后重新下载');
+        }
+        upsertJob(job);
+        appendLog(job, 'download', `单任务模式已创建：合并 ${noteLinks.length} 个作品链接`);
+        upsertJob(job);
+        enqueue(job.id);
+        return { batchId: job.batchId, jobs: [job], errors };
+    }
     const entries = [];
     const errors = [];
     lines.forEach((line, idx) => {

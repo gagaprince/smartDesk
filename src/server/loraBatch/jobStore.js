@@ -150,6 +150,8 @@ export function createJobRecord({
     batchId,
     platform = 'xhs',
     totalSteps,
+    sourceMode = 'profile',
+    noteLinks = [],
 }) {
     const now = Date.now();
     const id = `lb_${now}_${Math.random().toString(36).slice(2, 8)}`;
@@ -164,7 +166,10 @@ export function createJobRecord({
         batchId: batchId || id,
         profileUrl,
         // 历史任务记录无该字段时按小红书处理
-        platform: platform === 'dy' ? 'dy' : 'xhs',
+        platform: ['dy', 'mixed'].includes(platform) ? platform : 'xhs',
+        // profile: 一个人物主页解析出多个作品; noteLinks: 用户直接给多个作品链接, 合并成一个任务
+        sourceMode: sourceMode === 'noteLinks' ? 'noteLinks' : 'profile',
+        noteLinks: Array.isArray(noteLinks) ? noteLinks : [],
         nickname: '',
         // 用户自定义模型名, 为空时导出阶段回退到人物昵称/项目名
         modelName: '',
@@ -294,4 +299,5 @@ export function detectPlatform(link = '') {
 export const PLATFORM_LABELS = {
     xhs: '小红书',
     dy: '抖音',
+    mixed: '混合平台',
 };

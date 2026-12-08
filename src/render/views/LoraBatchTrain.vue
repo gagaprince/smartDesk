@@ -102,14 +102,26 @@
         v-model="form.profileUrlText"
         type="textarea"
         :rows="5"
-        placeholder="粘贴小红书或抖音主页分享文案或链接，每行一个人物即可批量创建，例如：&#10;https://xhslink.cn/o/xxxx&#10;https://v.douyin.com/yyyy/"
+        :placeholder="linkInputPlaceholder"
       />
+      <el-radio-group
+        v-model="form.taskMode"
+        class="mode-switch"
+        size="small"
+      >
+        <el-radio-button label="multi">
+          多任务模式（多个主页 → 多条任务）
+        </el-radio-button>
+        <el-radio-button label="single">
+          单任务模式（多个作品 → 一条任务）
+        </el-radio-button>
+      </el-radio-group>
       <div class="project-row">
         <span class="login-label">项目名：</span>
         <el-input
           v-model="form.projectName"
           class="project-input"
-          placeholder="单任务可指定；批量留空，自动加序号命名"
+          :placeholder="form.taskMode === 'single' ? '单任务模式必填，由你自定义命名' : '单任务可指定；批量留空，自动加序号命名'"
         />
         <el-button
           size="small"
@@ -152,7 +164,7 @@
           type="info"
           size="small"
         >
-          流程：批量下载（每人 15 个作品）→ 抽帧头部裁切（20~40 张）→ 集中人工确认 → 打标 → 预缓存 → 训练 {{ form.totalSteps }} 步 → 导出 → 自动生图预览打标
+          {{ flowTip }}
         </el-text>
       </div>
     </el-card>
@@ -866,6 +878,7 @@ export default {
             form: {
                 profileUrlText: '',
                 projectName: '',
+                taskMode: 'multi',
                 totalSteps: DEFAULT_TOTAL_STEPS,
             },
             MIN_TOTAL_STEPS,
@@ -937,6 +950,20 @@ export default {
         pagedJobs() {
             const start = (this.jobPage - 1) * this.JOB_PAGE_SIZE;
             return this.jobs.slice(start, start + this.JOB_PAGE_SIZE);
+        },
+        linkInputPlaceholder() {
+            return this.form.taskMode === 'single'
+                ? `粘贴多个小红书/抖音作品链接，每行一个，将合并下载为一条训练任务，例如：
+https://www.xiaohongshu.com/explore/xxxx
+https://v.douyin.com/yyyy/`
+                : `粘贴小红书或抖音主页分享文案或链接，每行一个人物即可批量创建，例如：
+https://xhslink.cn/o/xxxx
+https://v.douyin.com/yyyy/`;
+        },
+        flowTip() {
+            return this.form.taskMode === 'single'
+                ? `流程：下载你输入的多个作品 → 抽帧头部裁切（20~40 张）→ 人工确认 → 打标 → 预缓存 → 训练 ${this.form.totalSteps} 步 → 导出 → 自动生图预览打标`
+                : `流程：批量下载（每人 15 个作品）→ 抽帧头部裁切（20~40 张）→ 集中人工确认 → 打标 → 预缓存 → 训练 ${this.form.totalSteps} 步 → 导出 → 自动生图预览打标`;
         },
     },
     watch: {
@@ -1034,7 +1061,9 @@ export default {
             this.form.projectName = `face_${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
         },
         platformLabel(job) {
-            return job.platform === 'dy' ? '抖音' : '小红书';
+            if (job.platform === 'dy') return '抖音';
+            if (job.platform === 'mixed') return '混合';
+            return '小红书';
         },
         // 导出阶段未开始才允许改名, 导出后改名请走模型管理的重命名功能
         canRenameJob(job) {
@@ -1071,7 +1100,13 @@ export default {
         },
         async createJob() {
             if (!this.form.profileUrlText.trim()) {
-                this.$message.warning('请先粘贴小红书或抖音主页链接');
+                this.$message.warning(this.form.taskMode === 'single'
+                    ? '请先粘贴小红书或抖音作品链接'
+                    : '请先粘贴小红书或抖音主页链接');
+                return;
+            }
+            if (this.form.taskMode === 'single' && !this.form.projectName.trim()) {
+                this.$message.warning('单任务模式需要填写项目名');
                 return;
             }
             this.creating = true;
@@ -1080,14 +1115,18 @@ export default {
                     profileUrlText: this.form.profileUrlText,
                     projectName: this.form.projectName,
                     totalSteps: this.form.totalSteps,
+                    taskMode: this.form.taskMode,
                 });
                 const count = (ret.jobs || []).length;
-                this.$message.success(`已创建 ${count} 个训练任务，裁切完成后请在批量审核中统一确认`);
+                this.$message.success(this.form.taskMode === 'single'
+                    ? '单任务模式训练任务已创建，作品下载裁切完成后请人工确认'
+                    : `已创建 ${count} 个训练任务，裁切完成后请在批量审核中统一确认`);
                 if (ret.errors && ret.errors.length) {
                     this.$message.warning(ret.errors.join('；'));
                 }
                 this.form.profileUrlText = '';
                 this.form.projectName = '';
+                this.form.taskMode = 'multi';
                 this.form.totalSteps = DEFAULT_TOTAL_STEPS;
                 this.jobPage = 1;
                 await this.loadJobs();
@@ -1566,6 +1605,9 @@ export default {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+.mode-switch {
+  margin: 4px 0 12px;
 }
 .login-label {
   color: #606266;
