@@ -223,7 +223,12 @@ const handleCreateJob = (payload = {}) => {
     if (projectNameExists(projectName)) {
         throw new Error(`项目名 ${projectName} 已存在，请换一个`);
     }
-    const job = createJobRecord({ profileUrl, projectName, platform });
+    const job = createJobRecord({
+        profileUrl,
+        projectName,
+        platform,
+        totalSteps: payload.totalSteps,
+    });
     // 同名任务记录已删除但磁盘残留仍可能存在(raw/dataset), 新任务开始前整体清空, 避免旧素材混入
     if (fs.existsSync(job.paths.jobDir)) {
         fs.rmSync(job.paths.jobDir, { recursive: true, force: true });
@@ -276,6 +281,7 @@ const handleCreateBatchJobs = (payload = {}) => {
             projectName,
             batchId,
             platform: entry.platform,
+            totalSteps: payload.totalSteps,
         });
         // 同名任务记录已删除但磁盘残留仍可能存在(raw/dataset), 新任务开始前整体清空
         if (fs.existsSync(job.paths.jobDir)) {

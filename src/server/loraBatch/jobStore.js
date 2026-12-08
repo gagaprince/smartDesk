@@ -15,7 +15,20 @@ export const DEFAULT_PARAMS = {
     frames: 3,
     minImages: 20,
     maxImages: 40,
-    totalSteps: 1200,
+    totalSteps: 1000,
+};
+
+// 训练步数允许范围, 防止误填过小或过大把训练器跑挂
+export const MIN_TOTAL_STEPS = 100;
+export const MAX_TOTAL_STEPS = 10000;
+
+// 归一化用户输入的训练步数: 非正整数回退默认值, 超出范围夹到边界
+export const normalizeTotalSteps = (value) => {
+    const steps = Number.parseInt(value, 10);
+    if (!Number.isFinite(steps) || steps <= 0) {
+        return DEFAULT_PARAMS.totalSteps;
+    }
+    return Math.min(MAX_TOTAL_STEPS, Math.max(MIN_TOTAL_STEPS, steps));
 };
 
 export const DEFAULT_LORA_EXPORT_DIR = 'D:\\Comfy-Desktop\\ComfyUI-Shared\\models\\loras\\qwen\\selftrain';
@@ -136,6 +149,7 @@ export function createJobRecord({
     projectName,
     batchId,
     platform = 'xhs',
+    totalSteps,
 }) {
     const now = Date.now();
     const id = `lb_${now}_${Math.random().toString(36).slice(2, 8)}`;
@@ -144,6 +158,7 @@ export function createJobRecord({
     STAGE_KEYS.forEach((key) => {
         stageStatus[key] = { status: 'pending', percent: 0, message: '' };
     });
+    const resolvedTotalSteps = normalizeTotalSteps(totalSteps);
     return {
         id,
         batchId: batchId || id,
@@ -160,7 +175,7 @@ export function createJobRecord({
         stopRequested: false,
         stage: '',
         stageStatus,
-        params: { ...DEFAULT_PARAMS },
+        params: { ...DEFAULT_PARAMS, totalSteps: resolvedTotalSteps },
         paths: {
             jobDir,
             rawDir: path.join(jobDir, 'raw'),
@@ -178,7 +193,7 @@ export function createJobRecord({
             datasetCount: 0,
             trimmed: 0,
             trainStep: 0,
-            trainTotal: DEFAULT_PARAMS.totalSteps,
+            trainTotal: resolvedTotalSteps,
         },
         logs: [],
         error: '',

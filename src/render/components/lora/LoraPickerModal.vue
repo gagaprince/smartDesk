@@ -11,13 +11,33 @@
       <el-input
         v-model="keyword"
         class="search-input"
-        placeholder="按模型名称搜索"
+        placeholder="按名称 / 拼音首字母搜索，如 金金 输 j"
         clearable
       >
         <template #prefix>
           <el-icon><Search /></el-icon>
         </template>
       </el-input>
+      <div class="letter-bar">
+        <el-radio-group
+          :model-value="activeLetter"
+          size="small"
+          @change="handleLetterChange"
+        >
+          <el-radio-button
+            label=""
+          >
+            全部
+          </el-radio-button>
+          <el-radio-button
+            v-for="letter in LETTER_FILTERS"
+            :key="letter"
+            :label="letter"
+          >
+            {{ letter }}
+          </el-radio-button>
+        </el-radio-group>
+      </div>
       <div
         v-for="dim in library.dimensions"
         :key="dim.id"
@@ -104,6 +124,7 @@
 
 <script>
 import { buildLoraThumbnailUrl } from '@/render/common/comfyuiApi';
+import { LETTER_FILTERS, matchLoraKeyword } from '@/render/common/loraSearch';
 
 const FILTERS_STORAGE_KEY = 'lora-picker-filters';
 
@@ -130,15 +151,20 @@ export default {
     emits: ['update:modelValue', 'select'],
     data() {
         return {
+            LETTER_FILTERS,
             keyword: '',
             filters: {},
         };
     },
     computed: {
+        activeLetter() {
+            const kw = this.keyword.trim();
+            return kw.length === 1 && /^[a-z]$/i.test(kw) ? kw.toUpperCase() : '';
+        },
         filteredLoras() {
-            const keyword = this.keyword.trim().toLowerCase();
+            const keyword = this.keyword.trim();
             return this.library.loras.filter((lora) => {
-                if (keyword && !lora.name.toLowerCase().includes(keyword)) {
+                if (keyword && !matchLoraKeyword(lora.name, keyword)) {
                     return false;
                 }
                 return this.library.dimensions.every((dim) => {
@@ -161,6 +187,9 @@ export default {
         },
     },
     methods: {
+        handleLetterChange(letter) {
+            this.keyword = letter || '';
+        },
         handleVisibleUpdate(val) {
             this.$emit('update:modelValue', val);
         },
@@ -217,6 +246,14 @@ export default {
 }
 .search-input {
   max-width: 360px;
+}
+.letter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.letter-bar :deep(.el-radio-button__inner) {
+  padding: 6px 10px;
 }
 .filter-row {
   display: flex;

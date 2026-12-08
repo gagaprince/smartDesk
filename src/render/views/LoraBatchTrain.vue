@@ -117,6 +117,16 @@
         >
           自动命名
         </el-button>
+        <span class="login-label">训练步数：</span>
+        <el-input-number
+          v-model="form.totalSteps"
+          class="steps-input"
+          :min="MIN_TOTAL_STEPS"
+          :max="MAX_TOTAL_STEPS"
+          :step="100"
+          :step-strictly="true"
+          controls-position="right"
+        />
         <span class="login-label">触发词固定：</span>
         <el-tag>gaga</el-tag>
       </div>
@@ -142,7 +152,7 @@
           type="info"
           size="small"
         >
-          流程：批量下载（每人 15 个作品）→ 抽帧头部裁切（20~40 张）→ 集中人工确认 → 打标 → 预缓存 → 训练 1200 步 → 导出 → 自动生图预览打标
+          流程：批量下载（每人 15 个作品）→ 抽帧头部裁切（20~40 张）→ 集中人工确认 → 打标 → 预缓存 → 训练 {{ form.totalSteps }} 步 → 导出 → 自动生图预览打标
         </el-text>
       </div>
     </el-card>
@@ -211,7 +221,7 @@
       />
       <el-table
         v-else
-        :data="jobs"
+        :data="pagedJobs"
         style="width: 100%"
       >
         <el-table-column
@@ -353,6 +363,19 @@
           </template>
         </el-table-column>
       </el-table>
+      <div
+        v-if="jobs.length"
+        class="queue-pagination"
+      >
+        <el-pagination
+          :current-page="jobPage"
+          :page-size="JOB_PAGE_SIZE"
+          :total="jobs.length"
+          layout="total, prev, pager, next, jumper"
+          background
+          @current-change="handleJobPageChange"
+        />
+      </div>
     </el-card>
 
     <el-drawer
@@ -814,6 +837,11 @@ import {
     resumeAllLoraBatchJobs,
 } from '@/render/common/ipcUtil';
 import { RenderReceiveEvents } from '@/common/eventConst';
+import {
+    DEFAULT_TOTAL_STEPS,
+    MIN_TOTAL_STEPS,
+    MAX_TOTAL_STEPS,
+} from '@/render/common/loraTrainParams';
 
 const stageMeta = [
     { key: 'download', label: '素材下载' },
@@ -825,6 +853,8 @@ const stageMeta = [
     { key: 'preview', label: '预览生图' },
 ];
 
+const JOB_PAGE_SIZE = 20;
+
 export default {
     name: 'LoraBatchTrain',
     data() {
@@ -833,9 +863,17 @@ export default {
             config: { workspaceDir: '', loraExportDir: '' },
             xhsStatus: { loggedIn: false, nickname: '' },
             xhsLogging: false,
-            form: { profileUrlText: '', projectName: '' },
+            form: {
+                profileUrlText: '',
+                projectName: '',
+                totalSteps: DEFAULT_TOTAL_STEPS,
+            },
+            MIN_TOTAL_STEPS,
+            MAX_TOTAL_STEPS,
             creating: false,
             jobs: [],
+            JOB_PAGE_SIZE,
+            jobPage: 1,
             pollTimer: null,
             detailVisible: false,
             detailJobId: '',
@@ -859,7 +897,7 @@ export default {
                 '下载作品 15 个',
                 '视频抽帧 3 张',
                 '素材 20~40 张',
-                '训练 1200 步',
+                '训练步数可调（默认 1000）',
                 'rank32 / alpha16',
             ],
         };
@@ -896,6 +934,10 @@ export default {
             return !!this.datasetImages.length
                 && this.datasetSelection.length === this.datasetImages.length;
         },
+        pagedJobs() {
+            const start = (this.jobPage - 1) * this.JOB_PAGE_SIZE;
+            return this.jobs.slice(start, start + this.JOB_PAGE_SIZE);
+        },
     },
     watch: {
         awaitingJobs(jobs) {
@@ -905,6 +947,12 @@ export default {
                     this.loadReviewImages(job);
                 }
             });
+        },
+        'jobs.length': function onJobsLengthChange(length) {
+            const maxPage = Math.max(1, Math.ceil(length / this.JOB_PAGE_SIZE));
+            if (this.jobPage > maxPage) {
+                this.jobPage = maxPage;
+            }
         },
     },
     mounted() {
@@ -1031,6 +1079,7 @@ export default {
                 const ret = await createLoraBatchJobs({
                     profileUrlText: this.form.profileUrlText,
                     projectName: this.form.projectName,
+                    totalSteps: this.form.totalSteps,
                 });
                 const count = (ret.jobs || []).length;
                 this.$message.success(`已创建 ${count} 个训练任务，裁切完成后请在批量审核中统一确认`);
@@ -1039,6 +1088,8 @@ export default {
                 }
                 this.form.profileUrlText = '';
                 this.form.projectName = '';
+                this.form.totalSteps = DEFAULT_TOTAL_STEPS;
+                this.jobPage = 1;
                 await this.loadJobs();
             } catch (err) {
                 this.$message.error(`创建失败：${err.message || err}`);
@@ -1053,6 +1104,9 @@ export default {
                 this.$message.error(`任务列表加载失败：${err.message || err}`);
             }
             this.syncPolling();
+        },
+        handleJobPageChange(page) {
+            this.jobPage = page;
         },
         syncPolling() {
             const hasActive = this.jobs.some(
@@ -1481,6 +1535,11 @@ export default {
 .section-card {
   margin: 0;
 }
+.queue-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
 .card-header {
   display: flex;
   align-items: center;
@@ -1514,6 +1573,9 @@ export default {
 }
 .project-input {
   width: 280px;
+}
+.steps-input {
+  width: 140px;
 }
 .params-row {
   margin-top: 4px;

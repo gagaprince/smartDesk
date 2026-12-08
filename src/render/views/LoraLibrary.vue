@@ -65,7 +65,7 @@
             <el-input
               v-model="keyword"
               class="search-input"
-              placeholder="搜索模型名称"
+              placeholder="按名称 / 拼音首字母搜索，如 金金 输 j"
               clearable
             />
             <el-button
@@ -464,6 +464,7 @@ import {
     saveLoraThumbnail,
 } from '@/render/common/comfyuiApi';
 import LoraPickerModal from '@/render/components/lora/LoraPickerModal.vue';
+import { matchLoraKeyword } from '@/render/common/loraSearch';
 
 const TEST_WORKFLOW_ID = 'qwen_lora_txt2img';
 const POLL_INTERVAL = 2000;
@@ -505,9 +506,9 @@ export default {
     },
     computed: {
         filteredLoras() {
-            const keyword = this.keyword.trim().toLowerCase();
+            const keyword = this.keyword.trim();
             return this.library.loras.filter((lora) => {
-                if (keyword && !lora.name.toLowerCase().includes(keyword)) {
+                if (keyword && !matchLoraKeyword(lora.name, keyword)) {
                     return false;
                 }
                 return this.library.dimensions.every((dim) => {
